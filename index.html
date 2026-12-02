@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Donor Tracker</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#f3f5f9;color:#14213d}
+header{background:#14213d;color:#fff;padding:14px 16px;position:sticky;top:0;z-index:5}
+h1{margin:0;font-size:20px}
+.tabs{display:flex;gap:6px;margin-top:10px}
+.tabs button{flex:1;padding:10px 4px;border:0;border-radius:8px;background:#2b3a67;color:#fff;font-size:15px}
+.tabs button.on{background:#fff;color:#14213d;font-weight:700}
+main{padding:12px;max-width:640px;margin:auto}
+.tot{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.tot div{background:#fff;border-radius:12px;padding:12px;box-shadow:0 1px 3px #0002}
+.tot small{display:block;color:#667;font-size:12px}.tot b{font-size:20px}
+.tot .me{background:#e7f7ec}
+.card{background:#fff;border-radius:12px;padding:12px 12px 12px 16px;margin-bottom:10px;box-shadow:0 1px 3px #0002;border-left:8px solid #2e9e5b}
+.card.rk{border-left-color:#d62839;background:#fff4f4}
+.card.dec{border-left-color:#f4a261}
+.top{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.name{font-weight:700;font-size:17px}
+.tag{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;font-weight:700;color:#fff;background:#2e9e5b}
+.tag.rk{background:#d62839}.tag.dec{background:#f4a261}.tag.fin{background:#6c757d}
+.ph a{font-size:20px;font-weight:700;color:#1565c0;text-decoration:none}
+.meta{color:#445;font-size:14px;margin-top:4px}
+.row{display:flex;gap:8px;margin-top:8px}
+.row button,.btn{flex:1;padding:9px;border:0;border-radius:8px;background:#e3e8f2;font-size:14px}
+.btn.p{background:#1565c0;color:#fff}
+input,select,textarea{width:100%;padding:10px;border:1px solid #bbc;border-radius:8px;font-size:16px;margin:4px 0 10px;background:#fff}
+label{font-size:13px;color:#445}
+.search{margin-bottom:10px}
+.filters{display:flex;gap:6px;overflow:auto;margin-bottom:10px}
+.filters button{padding:7px 12px;border-radius:99px;border:1px solid #bbc;background:#fff;white-space:nowrap}
+.filters button.on{background:#14213d;color:#fff}
+.empty{text-align:center;color:#778;padding:30px}
+.chk{display:flex;align-items:center;gap:8px}.chk input{width:auto;margin:0}
+</style></head><body>
+<header><h1>Donor Tracker</h1>
+<div class="tabs"><button id="t0" class="on">Donors</button><button id="t1">Call list</button><button id="t2">Add</button><button id="t3">Data</button></div></header>
+<main id="m"></main>
+<script>
+const K='donorTracker.v1',RATE=0.20;
+let D=JSON.parse(localStorage.getItem(K)||'[]'),tab=0,flt='all',q='',edit=null;
+const $=s=>document.querySelector(s);
+const save=()=>localStorage.setItem(K,JSON.stringify(D));
+const money=n=>'$'+(+n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+function totals(){let mo=0,all=0;D.forEach(d=>{if(d.status==='active'||!d.status){const a=+d.amount||0;if(d.type==='monthly'){mo+=a;all+=a*(+d.months||1)}else all+=a}});return{mo,all}}
+function tagHtml(d){let h='';if(d.rk)h+='<span class="tag rk">RK: DO NOT CALL</span> ';else if(d.status==='declined')h+='<span class="tag dec">Declined</span> ';else if(d.status==='finished')h+='<span class="tag fin">Finished</span> ';else h+='<span class="tag">OK to call</span> ';return h}
+function card(d,callMode){
+ const cls=d.rk?'rk':(d.status==='declined'?'dec':'');
+ const ph=d.phone&&!d.rk?`<div class="ph"><a href="tel:${esc(d.phone.replace(/[^+\d]/g,''))}">${esc(d.phone)}</a></div>`:(d.phone?`<div class="meta">${esc(d.phone)} (do not call)</div>`:'<div class="meta">no phone</div>');
+ const amt=d.amount?`${money(d.amount)}${d.type==='monthly'?'/mo'+(d.months?' x '+d.months:''):''}`:'';
+ return `<div class="card ${cls}"><div class="top"><div><div class="name">${esc(d.name)}</div>${tagHtml(d)}</div><div><b>${amt}</b></div></div>${ph}
+ <div class="meta">${d.last?'Last gave/ended: '+esc(d.last)+'. ':''}${d.follow?'Follow up: '+esc(d.follow)+'. ':''}${esc(d.notes||'')}</div>
+ <div class="row"><button onclick="ed('${d.id}')">Edit</button><button onclick="tg('${d.id}')">${d.rk?'Remove RK':'Mark RK'}</button><button onclick="rm('${d.id}')">Delete</button></div></div>`}
+function list(callMode){
+ let L=D.filter(d=>(d.name+' '+(d.phone||'')+' '+(d.notes||'')).toLowerCase().includes(q.toLowerCase()));
+ if(callMode)L=L.filter(d=>!d.rk&&d.phone);
+ else if(flt==='rk')L=L.filter(d=>d.rk);else if(flt!=='all')L=L.filter(d=>d.status===flt&&!d.rk);
+ L.sort((a,b)=>a.name.localeCompare(b.name));
+ return `<input class="search" placeholder="Search name or phone" value="${esc(q)}" oninput="q=this.value;go(true)">`+
+ (callMode?'':`<div class="filters">${['all','active','finished','declined','rk'].map(f=>`<button class="${flt===f?'on':''}" onclick="flt='${f}';go()">${f==='rk'?'RK':f}</button>`).join('')}</div>`)+
+ (L.map(d=>card(d)).join('')||'<div class="empty">Nothing here yet. Add donors or import data.</div>')}
+function go(keep){
+ ['t0','t1','t2','t3'].forEach((id,i)=>$('#'+id).className=i===tab?'on':'');
+ const m=$('#m');let h='';
+ if(tab<2){const t=totals();h=`<div class="tot"><div><small>Monthly total</small><b>${money(t.mo)}</b></div><div><small>Total pledged</small><b>${money(t.all)}</b></div>
+ <div class="me"><small>Your 20% / month</small><b>${money(t.mo*RATE)}</b></div><div class="me"><small>Your 20% of total</small><b>${money(t.all*RATE)}</b></div></div>`;h+=list(tab===1)}
+ if(tab===2)h=form();
+ if(tab===3)h=data();
+ m.innerHTML=h;if(keep){const s=$('.search');if(s){s.focus();s.setSelectionRange(q.length,q.length)}}}
+function form(){const d=edit?D.find(x=>x.id===edit):{};
+ return `<h3>${edit?'Edit donor':'Add donor'}</h3><label>Name</label><input id="f_name" value="${esc(d.name)}"><label>Phone</label><input id="f_phone" type="tel" value="${esc(d.phone)}">
+ <label>Amount ($)</label><input id="f_amount" type="number" step="0.01" value="${esc(d.amount)}">
+ <label>Type</label><select id="f_type"><option value="monthly"${d.type==='monthly'?' selected':''}>Monthly</option><option value="once"${d.type==='once'?' selected':''}>One time</option></select>
+ <label>Months (if monthly)</label><input id="f_months" type="number" value="${esc(d.months)}">
+ <label>Status</label><select id="f_status">${['active','finished','declined'].map(s=>`<option${(d.status||'active')===s?' selected':''}>${s}</option>`).join('')}</select>
+ <label>Last gave / ended</label><input id="f_last" value="${esc(d.last)}"><label>Follow up date</label><input id="f_follow" type="date" value="${esc(d.follow)}">
+ <label>Notes</label><textarea id="f_notes">${esc(d.notes)}</textarea>
+ <div class="chk"><input type="checkbox" id="f_rk"${d.rk?' checked':''}><label>RK: do not call</label></div><br>
+ <button class="btn p" style="width:100%" onclick="sv()">Save</button>`}
+function sv(){const g=i=>$('#f_'+i).value.trim();if(!g('name'))return alert('Name needed');
+ const o={id:edit||uid(),name:g('name'),phone:g('phone'),amount:g('amount'),type:g('type'),months:g('months'),status:g('status'),last:g('last'),follow:g('follow'),notes:g('notes'),rk:$('#f_rk').checked};
+ if(edit)D=D.map(x=>x.id===edit?o:x);else D.push(o);edit=null;save();tab=0;go()}
+function ed(id){edit=id;tab=2;go();scrollTo(0,0)}
+function tg(id){const d=D.find(x=>x.id===id);d.rk=!d.rk;save();go()}
+function rm(id){if(confirm('Delete this donor?')){D=D.filter(x=>x.id!==id);save();go()}}
+function data(){return `<h3>Data</h3><p class="meta">Everything stays on this phone. Nothing is uploaded.</p>
+ <label>Import: paste rows, one donor per line: Name, Phone, Amount, Months, Status(active/finished/declined), RK(yes/no), Notes</label>
+ <textarea id="imp" rows="6" placeholder="Moshe Cohen, 732-555-0100, 100, 12, active, no, gave in March"></textarea>
+ <button class="btn p" style="width:100%" onclick="imp()">Import rows</button><br><br>
+ <button class="btn" style="width:100%" onclick="exp()">Show backup text (copy it)</button>
+ <textarea id="bk" rows="6" placeholder="Backup appears here. To restore, paste a backup here and tap Restore."></textarea>
+ <button class="btn" style="width:100%" onclick="rs()">Restore from backup text</button>`}
+function imp(){const L=$('#imp').value.split('\n').map(s=>s.trim()).filter(Boolean);let n=0;
+ L.forEach(l=>{const p=l.split(',').map(s=>s.trim());if(!p[0])return;const m=p[3];
+ D.push({id:uid(),name:p[0],phone:p[1]||'',amount:p[2]||'',type:m?'monthly':'once',months:m||'',status:(p[4]||'active').toLowerCase(),rk:/^(y|yes|rk)/i.test(p[5]||''),notes:p.slice(6).join(', ')});n++});
+ save();alert(n+' imported');tab=0;go()}
+function exp(){$('#bk').value=JSON.stringify(D);$('#bk').select()}
+function rs(){try{const x=JSON.parse($('#bk').value);if(!Array.isArray(x))throw 0;if(confirm('Replace all data with the backup?')){D=x;save();tab=0;go()}}catch(e){alert('That is not a valid backup')}}
+['t0','t1','t2','t3'].forEach((id,i)=>$('#'+id).onclick=()=>{tab=i;if(i!==2)edit=null;go()});
+go();
+</script></body></html>
