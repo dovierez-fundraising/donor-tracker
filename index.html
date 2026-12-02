@@ -1,6 +1,9 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#14213d">
+<link rel="manifest" href="manifest.webmanifest">
+
 <title>Donor Tracker</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#f3f5f9;color:#14213d}
@@ -18,14 +21,14 @@ main{padding:12px;max-width:640px;margin:auto}
 .card.rk{border-left-color:#d62839;background:#fff4f4}
 .card.dec{border-left-color:#f4a261}
 .top{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
-.name{font-weight:700;font-size:17px}
+.name{font-weight:700;font-size:17px;overflow-wrap:anywhere}
 .tag{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;font-weight:700;color:#fff;background:#2e9e5b}
 .tag.rk{background:#d62839}.tag.dec{background:#f4a261}.tag.fin{background:#6c757d}
 .ph a{font-size:20px;font-weight:700;color:#1565c0;text-decoration:none}
-.meta{color:#445;font-size:14px;margin-top:4px}
+.meta{color:#445;font-size:14px;margin-top:4px;overflow-wrap:anywhere}
 .row{display:flex;gap:8px;margin-top:8px}
 .row button,.btn{flex:1;padding:9px;border:0;border-radius:8px;background:#e3e8f2;font-size:14px}
-.btn.p{background:#1565c0;color:#fff}
+.btn{width:100%}.btn.p{background:#1565c0;color:#fff}
 input,select,textarea{width:100%;padding:10px;border:1px solid #bbc;border-radius:8px;font-size:16px;margin:4px 0 10px;background:#fff}
 label{font-size:13px;color:#445}
 .search{margin-bottom:10px}
@@ -34,72 +37,146 @@ label{font-size:13px;color:#445}
 .filters button.on{background:#14213d;color:#fff}
 .empty{text-align:center;color:#778;padding:30px}
 .chk{display:flex;align-items:center;gap:8px}.chk input{width:auto;margin:0}
+.msg{background:#fff3cd;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:14px}
 </style></head><body>
 <header><h1>Donor Tracker</h1>
-<div class="tabs"><button id="t0" class="on">Donors</button><button id="t1">Call list</button><button id="t2">Add</button><button id="t3">Data</button></div></header>
+<div class="tabs"><button id="t0" class="on" type="button">Donors</button><button id="t1" type="button">Call list</button><button id="t2" type="button">Add</button><button id="t3" type="button">Data</button></div></header>
 <main id="m"></main>
 <script>
-const K='donorTracker.v1',RATE=0.20;
-let D=JSON.parse(localStorage.getItem(K)||'[]'),tab=0,flt='all',q='',edit=null;
+'use strict';
+const KEY='donorTracker.v1',RATE=0.20,MAX_ROWS=5000;
+let D=[],tab=0,flt='all',q='',edit=null,notice='';
 const $=s=>document.querySelector(s);
-const save=()=>localStorage.setItem(K,JSON.stringify(D));
+
+/* ---------- validation / normalizing ---------- */
+const STATUSES=['active','finished','declined'];
+function str(v,max){return (typeof v==='string'||typeof v==='number')?String(v).replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max):''}
+function newId(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
+// returns a clean record, or null when the row is not usable
+function normalize(o){
+  if(!o||typeof o!=='object'||Array.isArray(o))return null;
+  const name=str(o.name,100);if(!name)return null;
+  let amount=null;
+  if(o.amount!==''&&o.amount!=null){const a=Number(o.amount);if(!Number.isFinite(a)||a<0||a>10000000)return null;amount=Math.round(a*100)/100}
+  let months=null;
+  if(o.months!==''&&o.months!=null){const m=Number(o.months);if(!Number.isInteger(m)||m<0||m>600)return null;months=m}
+  const type=o.type==='once'?'once':'monthly';
+  const status=STATUSES.includes(o.status)?o.status:(o.status==null||o.status===''?'active':null);
+  if(status===null)return null;
+  const follow=str(o.follow,10);if(follow&&!/^\d{4}-\d{2}-\d{2}$/.test(follow))return null;
+  const id=(typeof o.id==='string'&&/^[a-z0-9]{1,24}$/.test(o.id))?o.id:newId();
+  return{id,name,phone:str(o.phone,30).replace(/[^\d+().\-x# ]/g,''),amount,type,months,status,
+    last:str(o.last,100),follow,notes:str(o.notes,1000),rk:o.rk===true};
+}
+function normalizeAll(arr){
+  if(!Array.isArray(arr))throw new Error('Backup must be a list of donors.');
+  if(arr.length>MAX_ROWS)throw new Error('Too many rows.');
+  const out=[],seen=new Set();
+  arr.forEach((o,i)=>{const r=normalize(o);if(!r)throw new Error('Row '+(i+1)+' is not valid.');
+    if(seen.has(r.id))r.id=newId();seen.add(r.id);out.push(r)});
+  return out;
+}
+function load(){try{const raw=localStorage.getItem(KEY);if(raw)D=normalizeAll(JSON.parse(raw))}catch(e){D=[];notice='Saved data could not be read, starting empty. Your old data is still in browser storage and not deleted.'}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(D));return true}catch(e){notice='Could not save on this phone (storage full or blocked).';return false}}
+
+/* ---------- DOM helpers (never inserts HTML strings) ---------- */
+function h(tag,attrs,...kids){const e=document.createElement(tag);
+  for(const k in(attrs||{})){const v=attrs[k];if(k==='class')e.className=v;else if(k==='on')for(const ev in v)e.addEventListener(ev,v[ev]);else if(v===true)e.setAttribute(k,'');else if(v!==false&&v!=null)e.setAttribute(k,v)}
+  kids.flat().forEach(c=>{if(c!=null&&c!==false)e.append(c.nodeType?c:document.createTextNode(String(c)))});return e}
 const money=n=>'$'+(+n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
-function totals(){let mo=0,all=0;D.forEach(d=>{if(d.status==='active'||!d.status){const a=+d.amount||0;if(d.type==='monthly'){mo+=a;all+=a*(+d.months||1)}else all+=a}});return{mo,all}}
-function tagHtml(d){let h='';if(d.rk)h+='<span class="tag rk">RK: DO NOT CALL</span> ';else if(d.status==='declined')h+='<span class="tag dec">Declined</span> ';else if(d.status==='finished')h+='<span class="tag fin">Finished</span> ';else h+='<span class="tag">OK to call</span> ';return h}
-function card(d,callMode){
- const cls=d.rk?'rk':(d.status==='declined'?'dec':'');
- const ph=d.phone&&!d.rk?`<div class="ph"><a href="tel:${esc(d.phone.replace(/[^+\d]/g,''))}">${esc(d.phone)}</a></div>`:(d.phone?`<div class="meta">${esc(d.phone)} (do not call)</div>`:'<div class="meta">no phone</div>');
- const amt=d.amount?`${money(d.amount)}${d.type==='monthly'?'/mo'+(d.months?' x '+d.months:''):''}`:'';
- return `<div class="card ${cls}"><div class="top"><div><div class="name">${esc(d.name)}</div>${tagHtml(d)}</div><div><b>${amt}</b></div></div>${ph}
- <div class="meta">${d.last?'Last gave/ended: '+esc(d.last)+'. ':''}${d.follow?'Follow up: '+esc(d.follow)+'. ':''}${esc(d.notes||'')}</div>
- <div class="row"><button onclick="ed('${d.id}')">Edit</button><button onclick="tg('${d.id}')">${d.rk?'Remove RK':'Mark RK'}</button><button onclick="rm('${d.id}')">Delete</button></div></div>`}
-function list(callMode){
- let L=D.filter(d=>(d.name+' '+(d.phone||'')+' '+(d.notes||'')).toLowerCase().includes(q.toLowerCase()));
- if(callMode)L=L.filter(d=>!d.rk&&d.phone);
- else if(flt==='rk')L=L.filter(d=>d.rk);else if(flt!=='all')L=L.filter(d=>d.status===flt&&!d.rk);
- L.sort((a,b)=>a.name.localeCompare(b.name));
- return `<input class="search" placeholder="Search name or phone" value="${esc(q)}" oninput="q=this.value;go(true)">`+
- (callMode?'':`<div class="filters">${['all','active','finished','declined','rk'].map(f=>`<button class="${flt===f?'on':''}" onclick="flt='${f}';go()">${f==='rk'?'RK':f}</button>`).join('')}</div>`)+
- (L.map(d=>card(d)).join('')||'<div class="empty">Nothing here yet. Add donors or import data.</div>')}
-function go(keep){
- ['t0','t1','t2','t3'].forEach((id,i)=>$('#'+id).className=i===tab?'on':'');
- const m=$('#m');let h='';
- if(tab<2){const t=totals();h=`<div class="tot"><div><small>Monthly total</small><b>${money(t.mo)}</b></div><div><small>Total pledged</small><b>${money(t.all)}</b></div>
- <div class="me"><small>Your 20% / month</small><b>${money(t.mo*RATE)}</b></div><div class="me"><small>Your 20% of total</small><b>${money(t.all*RATE)}</b></div></div>`;h+=list(tab===1)}
- if(tab===2)h=form();
- if(tab===3)h=data();
- m.innerHTML=h;if(keep){const s=$('.search');if(s){s.focus();s.setSelectionRange(q.length,q.length)}}}
-function form(){const d=edit?D.find(x=>x.id===edit):{};
- return `<h3>${edit?'Edit donor':'Add donor'}</h3><label>Name</label><input id="f_name" value="${esc(d.name)}"><label>Phone</label><input id="f_phone" type="tel" value="${esc(d.phone)}">
- <label>Amount ($)</label><input id="f_amount" type="number" step="0.01" value="${esc(d.amount)}">
- <label>Type</label><select id="f_type"><option value="monthly"${d.type==='monthly'?' selected':''}>Monthly</option><option value="once"${d.type==='once'?' selected':''}>One time</option></select>
- <label>Months (if monthly)</label><input id="f_months" type="number" value="${esc(d.months)}">
- <label>Status</label><select id="f_status">${['active','finished','declined'].map(s=>`<option${(d.status||'active')===s?' selected':''}>${s}</option>`).join('')}</select>
- <label>Last gave / ended</label><input id="f_last" value="${esc(d.last)}"><label>Follow up date</label><input id="f_follow" type="date" value="${esc(d.follow)}">
- <label>Notes</label><textarea id="f_notes">${esc(d.notes)}</textarea>
- <div class="chk"><input type="checkbox" id="f_rk"${d.rk?' checked':''}><label>RK: do not call</label></div><br>
- <button class="btn p" style="width:100%" onclick="sv()">Save</button>`}
-function sv(){const g=i=>$('#f_'+i).value.trim();if(!g('name'))return alert('Name needed');
- const o={id:edit||uid(),name:g('name'),phone:g('phone'),amount:g('amount'),type:g('type'),months:g('months'),status:g('status'),last:g('last'),follow:g('follow'),notes:g('notes'),rk:$('#f_rk').checked};
- if(edit)D=D.map(x=>x.id===edit?o:x);else D.push(o);edit=null;save();tab=0;go()}
-function ed(id){edit=id;tab=2;go();scrollTo(0,0)}
-function tg(id){const d=D.find(x=>x.id===id);d.rk=!d.rk;save();go()}
-function rm(id){if(confirm('Delete this donor?')){D=D.filter(x=>x.id!==id);save();go()}}
-function data(){return `<h3>Data</h3><p class="meta">Everything stays on this phone. Nothing is uploaded.</p>
- <label>Import: paste rows, one donor per line: Name, Phone, Amount, Months, Status(active/finished/declined), RK(yes/no), Notes</label>
- <textarea id="imp" rows="6" placeholder="Moshe Cohen, 732-555-0100, 100, 12, active, no, gave in March"></textarea>
- <button class="btn p" style="width:100%" onclick="imp()">Import rows</button><br><br>
- <button class="btn" style="width:100%" onclick="exp()">Show backup text (copy it)</button>
- <textarea id="bk" rows="6" placeholder="Backup appears here. To restore, paste a backup here and tap Restore."></textarea>
- <button class="btn" style="width:100%" onclick="rs()">Restore from backup text</button>`}
-function imp(){const L=$('#imp').value.split('\n').map(s=>s.trim()).filter(Boolean);let n=0;
- L.forEach(l=>{const p=l.split(',').map(s=>s.trim());if(!p[0])return;const m=p[3];
- D.push({id:uid(),name:p[0],phone:p[1]||'',amount:p[2]||'',type:m?'monthly':'once',months:m||'',status:(p[4]||'active').toLowerCase(),rk:/^(y|yes|rk)/i.test(p[5]||''),notes:p.slice(6).join(', ')});n++});
- save();alert(n+' imported');tab=0;go()}
-function exp(){$('#bk').value=JSON.stringify(D);$('#bk').select()}
-function rs(){try{const x=JSON.parse($('#bk').value);if(!Array.isArray(x))throw 0;if(confirm('Replace all data with the backup?')){D=x;save();tab=0;go()}}catch(e){alert('That is not a valid backup')}}
-['t0','t1','t2','t3'].forEach((id,i)=>$('#'+id).onclick=()=>{tab=i;if(i!==2)edit=null;go()});
-go();
+
+/* ---------- views ---------- */
+function totals(){let mo=0,all=0;D.forEach(d=>{if(d.status==='active'){const a=d.amount||0;if(d.type==='monthly'){mo+=a;all+=a*(d.months||1)}else all+=a}});return{mo,all}}
+function card(d){
+  const tag=d.rk?h('span',{class:'tag rk'},'RK: DO NOT CALL'):d.status==='declined'?h('span',{class:'tag dec'},'Declined'):d.status==='finished'?h('span',{class:'tag fin'},'Finished'):h('span',{class:'tag'},'OK to call');
+  let ph;
+  if(d.phone&&!d.rk)ph=h('div',{class:'ph'},h('a',{href:'tel:'+d.phone.replace(/[^\d+]/g,'')},d.phone));
+  else ph=h('div',{class:'meta'},d.phone?d.phone+' (do not call)':'no phone');
+  const amt=d.amount!=null?money(d.amount)+(d.type==='monthly'?'/mo'+(d.months?' x '+d.months:''):''):'';
+  return h('div',{class:'card'+(d.rk?' rk':d.status==='declined'?' dec':'')},
+    h('div',{class:'top'},h('div',null,h('div',{class:'name'},d.name),tag),h('div',null,h('b',null,amt))),ph,
+    h('div',{class:'meta'},(d.last?'Last gave/ended: '+d.last+'. ':'')+(d.follow?'Follow up: '+d.follow+'. ':'')+d.notes),
+    h('div',{class:'row'},
+      h('button',{type:'button',on:{click:()=>{edit=d.id;tab=2;render();scrollTo(0,0)}}},'Edit'),
+      h('button',{type:'button',on:{click:()=>{d.rk=!d.rk;save();render()}}},d.rk?'Remove RK':'Mark RK'),
+      h('button',{type:'button',on:{click:()=>{if(confirm('Delete this donor?')){D=D.filter(x=>x.id!==d.id);save();render()}}}},'Delete')));
+}
+function listView(callMode){
+  const box=h('div');
+  const draw=()=>{box.replaceChildren();
+    let L=D.filter(d=>(d.name+' '+d.phone+' '+d.notes).toLowerCase().includes(q.toLowerCase()));
+    if(callMode)L=L.filter(d=>!d.rk&&d.phone);
+    else if(flt==='rk')L=L.filter(d=>d.rk);else if(flt!=='all')L=L.filter(d=>d.status===flt&&!d.rk);
+    L.sort((a,b)=>a.name.localeCompare(b.name));
+    if(!L.length)box.append(h('div',{class:'empty'},'Nothing here yet. Add donors or import data.'));
+    L.forEach(d=>box.append(card(d)))};
+  draw();
+  const out=[h('input',{class:'search',placeholder:'Search name or phone',value:q,on:{input:e=>{q=e.target.value;draw()}}})];
+  if(!callMode)out.push(h('div',{class:'filters'},['all','active','finished','declined','rk'].map(f=>h('button',{type:'button',class:flt===f?'on':'',on:{click:()=>{flt=f;render()}}},f==='rk'?'RK':f))));
+  out.push(box);return out;
+}
+function totalsView(){const t=totals();
+  return h('div',{class:'tot'},
+    h('div',null,h('small',null,'Monthly total'),h('b',null,money(t.mo))),h('div',null,h('small',null,'Total pledged'),h('b',null,money(t.all))),
+    h('div',{class:'me'},h('small',null,'Your 20% / month'),h('b',null,money(t.mo*RATE))),h('div',{class:'me'},h('small',null,'Your 20% of total'),h('b',null,money(t.all*RATE))))}
+function field(label,id,val,attrs){return[h('label',{for:id},label),h('input',Object.assign({id,value:val==null?'':val},attrs||{}))]}
+function formView(){
+  const d=edit?D.find(x=>x.id===edit)||{}:{};
+  const sel=(id,opts,cur)=>h('select',{id},opts.map(([v,t])=>{const o=h('option',{value:v},t);if(v===cur)o.selected=true;return o}));
+  const rk=h('input',{type:'checkbox',id:'f_rk'});rk.checked=!!d.rk;
+  return h('div',null,h('h3',null,edit?'Edit donor':'Add donor'),
+    field('Name','f_name',d.name,{maxlength:100}),field('Phone','f_phone',d.phone,{type:'tel',maxlength:30}),
+    field('Amount ($)','f_amount',d.amount,{type:'number',step:'0.01',min:'0'}),
+    h('label',null,'Type'),sel('f_type',[['monthly','Monthly'],['once','One time']],d.type||'monthly'),
+    field('Months (if monthly)','f_months',d.months,{type:'number',min:'0',step:'1'}),
+    h('label',null,'Status'),sel('f_status',STATUSES.map(s=>[s,s]),d.status||'active'),
+    field('Last gave / ended','f_last',d.last,{maxlength:100}),field('Follow up date','f_follow',d.follow,{type:'date'}),
+    h('label',{for:'f_notes'},'Notes'),h('textarea',{id:'f_notes',maxlength:1000},d.notes||''),
+    h('div',{class:'chk'},rk,h('label',{for:'f_rk'},'RK: do not call')),h('br'),
+    h('button',{type:'button',class:'btn p',on:{click:saveForm}},'Save'));
+}
+function saveForm(){
+  const g=i=>$('#f_'+i).value;
+  const r=normalize({id:edit||undefined,name:g('name'),phone:g('phone'),amount:g('amount'),type:g('type'),months:g('months'),status:g('status'),last:g('last'),follow:g('follow'),notes:g('notes'),rk:$('#f_rk').checked});
+  if(!r)return alert('Please check the name, amount, months and date.');
+  if(edit)D=D.map(x=>x.id===edit?r:x);else D.push(r);
+  edit=null;save();tab=0;render();
+}
+function dataView(){
+  const imp=h('textarea',{id:'imp',rows:'6',placeholder:'Moshe Cohen, 732-555-0100, 100, 12, active, no, gave in March'});
+  const bk=h('textarea',{id:'bk',rows:'6',placeholder:'Backup appears here. To restore, paste a backup here and tap Restore.'});
+  return h('div',null,h('h3',null,'Data'),h('p',{class:'meta'},'Everything stays on this phone. Nothing is uploaded.'),
+    h('label',null,'Import: paste rows, one donor per line: Name, Phone, Amount, Months, Status(active/finished/declined), RK(yes/no), Notes'),imp,
+    h('button',{type:'button',class:'btn p',on:{click:()=>importRows(imp.value)}},'Import rows'),h('br'),h('br'),
+    h('button',{type:'button',class:'btn',on:{click:()=>{bk.value=JSON.stringify({app:'donor-tracker',v:1,donors:D});bk.select()}}},'Show backup text (copy it)'),
+    bk,h('button',{type:'button',class:'btn',on:{click:()=>restore(bk.value)}},'Restore from backup text'));
+}
+function importRows(text){
+  let n=0,bad=0;const add=[];
+  text.split('\n').map(s=>s.trim()).filter(Boolean).forEach(l=>{
+    const p=l.split(',').map(s=>s.trim()),m=p[3];
+    const r=normalize({name:p[0],phone:p[1]||'',amount:p[2]||'',type:m?'monthly':'once',months:m||'',status:(p[4]||'active').toLowerCase(),rk:/^(y|yes|rk)/i.test(p[5]||''),notes:p.slice(6).join(', ')});
+    r?add.push(r):bad++});
+  if(D.length+add.length>MAX_ROWS)return alert('Too many rows.');
+  add.forEach(r=>{D.push(r);n++});save();
+  notice=n+' imported'+(bad?', '+bad+' skipped (bad name, amount or months)':'')+'.';tab=0;render();
+}
+function restore(text){
+  let arr;
+  try{const x=JSON.parse(text);arr=Array.isArray(x)?x:(x&&x.app==='donor-tracker'?x.donors:null);D2=normalizeAll(arr)}
+  catch(e){return alert('That is not a valid backup. '+(e.message&&!/JSON/.test(e.message)?e.message:''))}
+  if(confirm('Replace all data with the backup ('+D2.length+' donors)?')){D=D2;save();tab=0;render()}
+}
+let D2=[];
+
+function render(){
+  ['t0','t1','t2','t3'].forEach((id,i)=>$('#'+id).className=i===tab?'on':'');
+  const m=$('#m');m.replaceChildren();
+  if(notice){m.append(h('div',{class:'msg'},notice));notice=''}
+  if(tab<2){m.append(totalsView(),...listView(tab===1))}
+  else if(tab===2)m.append(formView());else m.append(dataView());
+}
+['t0','t1','t2','t3'].forEach((id,i)=>$('#'+id).addEventListener('click',()=>{tab=i;if(i!==2)edit=null;render()}));
+load();render();
+if('serviceWorker' in navigator&&location.protocol.indexOf('http')===0)navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script></body></html>
